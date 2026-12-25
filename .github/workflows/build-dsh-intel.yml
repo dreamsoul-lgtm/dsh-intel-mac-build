@@ -1,0 +1,83 @@
+name: Build DSH Desktop for Intel Mac (unsigned)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'DeepSeek Harness source tag/branch'
+        type: string
+        default: 'dsh-v0.3.0-rc.5'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsh-intel-mac-unsigned
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # GitHub-hosted Intel macOS runner (public repo: free). If this label is unavailable,
+    # change to macos-15-intel.
+    runs-on: macos-26-intel
+    timeout-minutes: 360
+    env:
+      DSH_TELEMETRY_DISABLED: '1'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - name: Checkout DeepSeek Harness source
+        uses: actions/checkout@v4
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check macOS x64 unsigned packaging
+        run: pnpm run package:desktop:mac:x64:unsigned --check
+
+      - name: Build unsigned Intel DMG
+        run: pnpm run package:desktop:mac:x64:unsigned
+
+      - name: Stage DMG for download
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp apps/desktop/.desktop-build/targets/mac-x64/unsigned-artifacts/*.dmg dist/
+          ls -lh dist
+
+      - name: Retain packaging diagnostics on failure
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-intel-mac-build-logs
+          path: apps/desktop/.desktop-build/packaging-runs/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload DMG
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-mac-x64-unsigned-dmg
+          path: dist/*.dmg
+          if-no-files-found: error
+          retention-days: 14
