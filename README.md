@@ -9,7 +9,9 @@
 [![Platform](https://img.shields.io/badge/platform-macOS%20x64-000000?logo=apple&logoColor=white)](#系统要求)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[下载最新版](#下载) · [安装教程](docs/INSTALL.md) · [构建说明](docs/BUILD.md) · [更新日志](CHANGELOG.md) · [English](README.en.md)
+[下载最新版](#下载) · [安装教程](docs/INSTALL.md) · [构建说明](docs/BUILD.md) · [更新日志](CHANGELOG.md)
+
+[简体中文](README.md) · [English](README.en.md) · [Русский](README.ru.md) · [Français](README.fr.md) · [Español](README.es.md)
 
 </div>
 
