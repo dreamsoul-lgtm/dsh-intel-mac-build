@@ -1,0 +1,242 @@
+name: Build & Release Intel Mac DMG
+
+on:
+  schedule:
+    # Every Monday 02:00 UTC (10:00 Beijing time): check upstream latest release.
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'Upstream tag to build (for example dsh-v0.3.0-rc.5). Leave empty to auto-detect the latest upstream Release.'
+        type: string
+        default: ''
+        required: false
+      force:
+        description: 'Rebuild and replace release assets when this version already has a release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: intel-mac-release
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve upstream version
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.resolve.outputs.ref }}
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      exists: ${{ steps.resolve.outputs.exists }}
+    steps:
+      - name: Resolve upstream release tag
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ inputs.source_ref }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_REF:-}" ]; then
+            REF="$INPUT_REF"
+          else
+            REF="$(gh api 'repos/deepseek-ai/deepseek-harness/releases?per_page=30' --jq '[.[] | select(.draft == false) | .tag_name | select(startswith("dsh-v"))][0]')"
+          fi
+          if [[ ! "$REF" =~ ^dsh-v[0-9] ]]; then
+            echo "::error::source_ref must be an upstream tag like dsh-v0.3.0-rc.5 (got: ${REF:-empty})"
+            exit 1
+          fi
+          VERSION="${REF#dsh-v}"
+          TAG="mac-x64-v${VERSION}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            EXISTS=true
+          else
+            EXISTS=false
+          fi
+          {
+            echo "ref=$REF"
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "exists=$EXISTS"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Resolved upstream"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Upstream source tag | ${REF} |"
+            echo "| Upstream version | ${VERSION} |"
+            echo "| Release tag | ${TAG} |"
+            echo "| Release already exists | ${EXISTS} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build unsigned Intel DMG
+    needs: resolve
+    if: needs.resolve.outputs.exists != 'true' || inputs.force == true
+    runs-on: macos-26-intel
+    timeout-minutes: 360
+    env:
+      DSH_TELEMETRY_DISABLED: '1'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - name: Checkout DeepSeek Harness source
+        uses: actions/checkout@v4
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: ${{ needs.resolve.outputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check macOS x64 unsigned packaging
+        run: pnpm run package:desktop:mac:x64:unsigned --check
+
+      - name: Build unsigned Intel DMG
+        run: pnpm run package:desktop:mac:x64:unsigned
+
+      - name: Stage release assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp apps/desktop/.desktop-build/targets/mac-x64/unsigned-artifacts/*.dmg dist/
+          cd dist
+          shasum -a 256 *.dmg > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Retain packaging diagnostics on failure
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-intel-mac-release-logs
+          path: apps/desktop/.desktop-build/packaging-runs/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-release-assets
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [resolve, build]
+    if: needs.resolve.outputs.exists != 'true' || inputs.force == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: dsh-release-assets
+          path: dist
+
+      - name: Write release notes
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          SOURCE_REF: ${{ needs.resolve.outputs.ref }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          DMG="$(ls dist/*.dmg | head -n 1)"
+          DMG_NAME="$(basename "$DMG")"
+          SIZE="$(stat -c %s "$DMG")"
+          SIZE_MB="$(awk "BEGIN {printf \"%.2f\", $SIZE/1048576}")"
+          SHA="$(sha256sum "$DMG" | awk '{print $1}')"
+          cat > notes.md <<EOF
+          ## DeepSeek Harness Desktop ${VERSION} · Intel Mac (x64 / 未签名)
+
+          > 本版本由 GitHub Actions 从官方 MIT 开源源码构建，属于社区非官方构建，非 DeepSeek 签名发行版。
+
+          | 项目 | 值 |
+          | --- | --- |
+          | 上游版本 | ${VERSION} |
+          | 源码标签 | ${SOURCE_REF} |
+          | 发行标签 | ${RELEASE_TAG} |
+          | 运行架构 | macOS x64 (Intel) |
+          | 安装包 | ${DMG_NAME} |
+          | 大小 | ${SIZE} 字节（${SIZE_MB} MB） |
+          | SHA-256 | ${SHA} |
+          | 构建日志 | https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} |
+
+          ### 下载与安装
+
+          1. 下载 ${DMG_NAME}（可同时下载 SHA256SUMS.txt 校验）。
+          2. 双击打开 DMG，把 DeepSeek Harness 拖入“应用程序”。
+          3. 首次启动请在“应用程序”中右键点击应用 → 打开；如果仍被 Gatekeeper 拦截，请在终端执行：
+             xattr -dr com.apple.quarantine "/Applications/DeepSeek Harness.app"
+          4. 启动后按向导配置模型 API 即可使用。
+
+          ### 校验
+
+          在 macOS 终端中进入下载目录后执行：
+             shasum -a 256 -c SHA256SUMS.txt
+
+          ### 版本说明
+
+          - 未签名（ad-hoc）、未公证，需要首次手动放行。
+          - 不包含应用内自动更新；新版本请从本仓库 Releases 下载覆盖安装。
+          - 插件体系与官方桌面端同源，可在应用内“插件 → 添加插件”安装。
+          - 不包含已公证的 Computer Use macOS helper，系统级桌面操控可能不可用。
+          - 完整说明、限制与常见问题见仓库 README、docs/INSTALL.md 与 docs/BUILD.md。
+
+          ### English
+
+          Unofficial unsigned macOS x64 (Intel) build compiled from the official MIT-licensed
+          DeepSeek Harness source at tag ${SOURCE_REF}. Verify with SHA256SUMS.txt, open the DMG,
+          drag DeepSeek Harness to Applications, then right-click -> Open on first launch. No
+          auto-update and no notarized Computer Use helper are included.
+          EOF
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+          echo "DMG_NAME=$DMG_NAME" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          TITLE="v${VERSION} · Intel Mac (x64, unsigned)"
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} exists; replacing assets (force rebuild)."
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$TITLE" --notes-file notes.md --latest
+            gh release upload "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TITLE" --notes-file notes.md --latest
+          fi
+
+      - name: Write job summary
+        run: |
+          {
+            echo "### Release published"
+            echo ""
+            echo "- Version: ${{ needs.resolve.outputs.version }}"
+            echo "- Tag: [${{ needs.resolve.outputs.tag }}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${{ needs.resolve.outputs.tag }})"
+            echo "- DMG: ${DMG_NAME}"
+            echo "- SHA-256: ${SHA}"
+          } >> "$GITHUB_STEP_SUMMARY"
