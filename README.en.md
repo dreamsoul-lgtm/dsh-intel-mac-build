@@ -7,7 +7,9 @@
 
 **Unofficial, continuously updated, unsigned macOS x64 (Intel) builds of DeepSeek Harness Desktop**, compiled from the official MIT-licensed source by GitHub Actions on an Intel macOS runner.
 
-[中文说明](README.md) · [Install Guide (中文)](docs/INSTALL.md) · [Build Notes](docs/BUILD.md) · [Changelog](CHANGELOG.md)
+[简体中文](README.md) · [English](README.en.md) · [Русский](README.ru.md) · [Français](README.fr.md) · [Español](README.es.md)
+
+[Install Guide (中文)](docs/INSTALL.md) · [Build Notes (中文)](docs/BUILD.md) · [Changelog](CHANGELOG.md)
 
 > [!IMPORTANT]
 > This is a **community build**, not an official DeepSeek release. The DMG is **not Developer ID signed or notarized**; macOS Gatekeeper requires a one-time manual approval on first launch.
